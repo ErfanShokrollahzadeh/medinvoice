@@ -11,7 +11,7 @@ A modular Django monolith owns authorization, validation and writes. PostgreSQL 
 - Phase 1 uses Django User and Group. Patient (synthetic reference, display name) and Provider (name) each have many invoices. Invoice optionally references one of each while incomplete. It has a protected uploader, original file, number, issue date, nonnegative decimal total, currency, timestamps and status. Phase 3 actions now control state changes.
 - Phase 2 adds one ExtractionResult per Invoice and an indexed SHA-256 on Invoice. Reliable item suggestions live in JSON with source evidence. Phase 3 stores reviewed rows separately.
 - Phase 3 adds append-only AuditLog (many per invoice, actor, timestamp, event and changed fields). Commit events and transitions together.
-- Phase 5 adds Payment and Reimbursement (each many per invoice, decimal amount, currency, simulated reference, date and state). Tie reimbursements to payments when matching. Prevent double counting and currency mixing.
+- Phase 5 adds Payment and Reimbursement (each many per invoice, decimal amount, currency, simulated reference, date and state). Limit claims to net payments on the invoice. Prevent double counting and currency mixing.
 
 ## Milestones and acceptance criteria
 
@@ -20,7 +20,7 @@ A modular Django monolith owns authorization, validation and writes. PostgreSQL 
 3. **Approval and history (verified by owner with PostgreSQL, 38 passed and zero skipped)** — only Admin can approve reviewed, complete records. Reject invalid transitions and concurrent double approvals. Verify immutable history and locked approved metadata.
 4. **Review interface (verified by owner, both browser tests passed)** — Next.js, React, TypeScript and Tailwind support login, queue, authorized preview and keyboard-friendly correction on desktop and mobile. Verify CSRF and denied preview access.
 5. **Financial simulation (verified by owner using PostgreSQL and Playwright)** — synthetic partial payments and reimbursements reconcile against known balances. Reports separate currencies and flag mismatches. No external financial calls.
-6. **Delivery (implemented, real-worker and CI verification pending)** — Celery and Redis process retries idempotently. GitHub Actions runs migrations, integration and browser tests against clean services. Document Docker deployment, recovery, limitations and a synthetic portfolio walkthrough. Publishing requires separate approval.
+6. **Delivery (verified locally with a live worker and in hosted CI at `0dd3012`)** — Celery and Redis process retries idempotently. GitHub Actions runs migrations, integration and browser tests against clean services. Document Docker deployment, recovery, limitations and a synthetic portfolio walkthrough. Publishing requires separate approval.
 
 
 ## Phase 3 decisions
@@ -39,7 +39,7 @@ Staff and Admin can edit and review drafts, submit confirmed invoices, acknowled
 
 InvoiceItem holds the reviewed description and Decimal amount in invoice currency. ExtractionSnapshot retains earlier successful candidates and evidence when a draft is retried. AuditLog records field names, states, actor ID, event time, reasons and acknowledged warnings. PostgreSQL protects event rows from updates and deletes with a trigger. Existing data is migrated without fabricating historical activity.
 
-Verification includes a full state matrix, atomic rollback, concurrent approval, direct database audit writes and a synthetic walkthrough. Run `bash verify-phase6.sh` from the root. See the [README](../README.md) for examples and the legacy Under Review correction path.
+Verification includes a full state matrix, atomic rollback, concurrent approval, direct database audit writes and a synthetic walkthrough. Run `bash verify-phase6.sh` from the root. See the [workflow reference](WORKFLOWS.md) for examples and the legacy Under Review correction path.
 
 
 ## Phase 4 decisions
@@ -62,4 +62,4 @@ Acceptance requires `bash verify-phase6.sh` to pass without skipped tests, inclu
 
 The extraction request commits a UUID, requester, status, attempt count and deadline on ExtractionResult. Redis carries identifiers only. An idempotent Celery worker applies results behind an invoice lock and a separate recovery process checks deadlines. The dashboard polls with backoff. The isolated verifier and GitHub Actions run the same build and acceptance checks, including non-eager extraction and browser tests. No deployment step is configured.
 
-The owner verified Phases 1–5 on Docker before the async migration. Phase 6 checks in the editing environment covered SQLite, real digital parsing, manually invoked task logic, frontend checks and a production build. The full post-migration Docker, PostgreSQL, Celery, OCR, browser and hosted CI checks are pending. Run `bash verify-phase6.sh` and review its per-suite counts, worker log and screenshots before marking the milestone verified.
+The Phase 6 Docker verification passed 55 backend, 7 frontend and 2 browser tests with zero skips or failures. Live worker checks passed for German and English digital PDFs, scanned OCR, retry, manual edits and approval. GitHub Actions passed at `0dd3012`. These results precede the pre-publication dependency and CI updates. Run `bash verify-phase6.sh` again after upgrading. Browser PDF rendering and a complete dependency audit remain separate checks.

@@ -47,6 +47,11 @@ erDiagram
     INVOICE ||--o{ REIMBURSEMENT : tracks
     REIMBURSEMENT o|--o{ REIMBURSEMENT : receipts
     USER ||--o{ AUDIT_LOG : performs
+    USER o|--o{ EXTRACTION_RESULT : requests
+    USER ||--o{ PAYMENT : records
+    USER ||--o{ REIMBURSEMENT : records
+    PAYMENT o|--o| PAYMENT : reverses
+    REIMBURSEMENT o|--o| REIMBURSEMENT : corrects
 ```
 
 Invoice metadata and reviewed items are independent of extraction evidence. Each new request replaces the current attempt and archives successful prior suggestions. Financial balances are derived from entries. PostgreSQL row locks serialize writes per invoice, and triggers prevent updates or deletes of audit and financial rows.
@@ -68,7 +73,7 @@ The initializer creates a private .env only when missing. The web container appl
 
 Open [Dashboard](http://127.0.0.1:3000) · [Admin](http://127.0.0.1:8000/admin/) · [Swagger](http://127.0.0.1:8000/api/docs/) · [OpenAPI](http://127.0.0.1:8000/api/schema/) · [Dependency health](http://127.0.0.1:8000/health/?full=1).
 
-For synthetic samples, use a fresh destination name on subsequent runs.
+For synthetic samples, use a fresh destination name on subsequent runs. The verifier creates temporary accounts in a different database. To sign in here, use the username and password set by the local seed or superuser command.
 
 ```sh
 docker compose exec backend python manage.py demo_pdfs /tmp/synthetic
@@ -87,7 +92,9 @@ Stop safely with `docker compose down`. Database, Redis and document volumes per
 
 [Review workspace capture](docs/screenshots/review.png) · [Roles, transitions and API examples](docs/WORKFLOWS.md)
 
-The checked-in screenshots are from the owner's verified Phase 5 synthetic run. The earlier review capture shows a blank embedded viewer in headless Chromium. Use **Open PDF** in browsers without inline PDF support. Phase 6 Playwright captures the actual job status in `artifacts/medinvoice-check-*/screenshots/job.png` and refreshes the other screenshots in that directory. A live Phase 6 capture is pending.
+![Live Celery extraction status in the dashboard](docs/screenshots/job.png)
+
+These screenshots come from the Phase 6 synthetic browser run. Headless Chromium left the embedded viewer blank in the review capture. The automated test checks PDF delivery. To check rendering separately, open the German fixture in a desktop browser with inline PDFs enabled and confirm that DE-123 appears inside the left panel. **Open PDF** provides a separate view.
 
 ### Background extraction contract
 
@@ -123,12 +130,23 @@ docker compose exec backend python manage.py check
 docker compose exec backend python manage.py makemigrations --check --dry-run
 docker compose exec backend python manage.py test -v 2 --testrunner=invoices.verification.VerificationRunner
 docker compose exec frontend npm run lint
-docker compose exec frontend npm run typecheck
-docker compose exec frontend npm test
+docker compose exec frontend npm run typecheck -- --incremental false
+docker compose run --rm --no-deps --user root frontend npm test
 docker compose build frontend
 ```
 
-The owner verified Phases 1–5 locally. The asynchronous full stack and hosted workflow still need an end-to-end run. A build or a mocked task test alone does not establish worker delivery.
+The Phase 6 local Docker run passed 55 backend, 7 frontend and 2 browser tests with zero failures or skips. The live worker processed German and English digital PDFs and a scan, then verified retry, manual edits and approval. The hosted full-stack job passed at `0dd3012`. Rerun the suite after changing dependencies or CI actions.
+
+### Dependency review
+
+Use a separate Python environment with pip-audit installed and registry access. The lockfiles pin application dependencies. OS packages and tagged images can change.
+
+```sh
+pip-audit -r backend/requirements.lock --no-deps --disable-pip
+(cd frontend && npm audit)
+```
+
+The current Next.js 16.3.3 pin predates security patches in 16.3.8. Use the Compose build for local demonstrations. Avoid `next dev` until the lockfile is updated and retested. Review the complete audit results before hosting.
 
 ## Security and limitations
 

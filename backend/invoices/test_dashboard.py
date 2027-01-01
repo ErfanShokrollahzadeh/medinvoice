@@ -44,6 +44,9 @@ class DashboardTests(APITestCase):
         response = self.client.get(preview)
         self.assertEqual(response["X-Frame-Options"], "SAMEORIGIN")
         self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertTrue(response["Content-Disposition"].startswith("inline"))
+        self.assertEqual(response["Content-Security-Policy"], "frame-ancestors 'self'")
         self.assertTrue(b"".join(response.streaming_content).startswith(b"%PDF"))
         for user in (None, get_user_model().objects.create_user("outsider")):
             self.client.force_authenticate(user)
