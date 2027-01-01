@@ -95,7 +95,7 @@ class ResultSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ExtractionResult
-        fields = ("invoice", "status", "method", "error", "warnings", "candidates",
+        fields = ("invoice", "job_id", "attempts", "expires_at", "status", "method", "error", "warnings", "candidates",
                   "evidence", "duplicates", "started_at", "finished_at")
         read_only_fields = fields
 

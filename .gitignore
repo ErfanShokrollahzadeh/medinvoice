@@ -16,3 +16,14 @@ node_modules/
 playwright-report/
 test-results/
 next-env.d.ts
+artifacts/
+*.log
+*.pem
+*.key
+*.dump
+*.sql
+*.sqlite*
+.pytest_cache/
+backend/staticfiles/
+celerybeat-schedule*
+coverage/

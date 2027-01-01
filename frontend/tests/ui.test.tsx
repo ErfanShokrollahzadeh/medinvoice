@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { Cards } from "../components/Queue";
 import { Badge, ErrorBox } from "../components/common";
-import { api, amount, itemSum, validateFile, RequestError } from "../lib/api";
+import {
+  pollDelay,
+  api,
+  amount,
+  itemSum,
+  validateFile,
+  RequestError,
+} from "../lib/api";
 
 test("status and summary navigation use the real status keys", () => {
   assert.match(render(<Badge status="under_review" />), /Under Review/);
@@ -70,5 +77,34 @@ test("API uses session CSRF and reports conflicts", async (t) => {
       e instanceof RequestError &&
       e.status === 409 &&
       e.message === "Already approved"
+  );
+});
+
+import { Totals } from "../components/Finance";
+test("simulated totals preserve cents, zero and currency", () => {
+  const html = render(
+    <Totals
+      unit="EUR"
+      balances={{
+        total: "1234.56",
+        paid: "1234.56",
+        outstanding: "0.00",
+        claimed: "1000.00",
+        expected: "800.00",
+        received: "800.00",
+        due: "0.00",
+        out_of_pocket: "434.56",
+      }}
+    />
+  );
+  assert.match(html, /Outstanding<\/dt><dd>0.00 EUR/);
+  assert.match(html, /Out of pocket<\/dt><dd>434.56 EUR/);
+  assert.doesNotMatch(html, /USD/);
+});
+
+test("job polling backs off to an eight-second cap", () => {
+  assert.deepEqual(
+    [0, 1, 2, 3, 40].map(pollDelay),
+    [1000, 2000, 4000, 8000, 8000]
   );
 });

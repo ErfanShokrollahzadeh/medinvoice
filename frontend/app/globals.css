@@ -657,3 +657,22 @@ summary {
     grid-template-columns: 1fr 86px auto;
   }
 }
+.moneygrid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+}
+.moneygrid div {
+  background: #f1f7f8;
+  padding: 12px;
+  border-radius: 9px;
+}
+.moneygrid dt {
+  color: var(--dim);
+  font-size: 12px;
+}
+.moneygrid dd {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}

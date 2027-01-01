@@ -115,3 +115,45 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
 STATIC_URL = "static/"
+
+LOCAL_DEMO = os.getenv("MEDINVOICE_ENV", "local") == "local"
+CELERY_BROKER_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+CELERY_ACCEPT_CONTENT = ["json"]
+CELERY_TASK_SERIALIZER = "json"
+CELERY_TASK_IGNORE_RESULT = True
+CELERY_TASK_PUBLISH_RETRY = False
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    "socket_connect_timeout": 2, "socket_timeout": 3, "visibility_timeout": 120,
+    "max_retries": 0,
+}
+CELERY_WORKER_HIJACK_ROOT_LOGGER = False
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+FILE_UPLOAD_MAX_MEMORY_SIZE = 1024 * 1024
+LOGGING = {
+    "version": 1, "disable_existing_loggers": False,
+    "formatters": {"safe": {"()": "config.logging.SafeFormatter"}},
+    "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "safe"}},
+    "root": {"handlers": ["console"], "level": "WARNING"},
+    "loggers": {name: {"handlers": ["console"], "level": level, "propagate": False}
+                for name, level in [("django", "WARNING"), ("django.server", "WARNING"),
+                                    ("invoices", "INFO"), ("celery", "WARNING")]},
+}
+if not LOCAL_DEMO:
+    from django.core.exceptions import ImproperlyConfigured
+    DEBUG = False
+    ALLOWED_HOSTS = os.environ["DJANGO_ALLOWED_HOSTS"].split(",")
+    CSRF_TRUSTED_ORIGINS = os.environ["DJANGO_TRUSTED_ORIGINS"].split(",")
+    if ("*" in ALLOWED_HOSTS or len(SECRET_KEY) < 50 or os.getenv("USE_SQLITE") == "1"
+            or not all(url.startswith("https://") for url in CSRF_TRUSTED_ORIGINS)):
+        raise ImproperlyConfigured("Check deployment hosts, origins, database and secret.")
+    SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_SSL_REDIRECT = True
+    SECURE_HSTS_SECONDS = 3600
+    STATIC_ROOT = BASE_DIR / "staticfiles"
+    SECURE_REDIRECT_EXEMPT = [r"^health/$"]
+    # Disable demo access even if a local database was restored accidentally.
+    AUTHENTICATION_BACKENDS = ["config.auth.DeploymentBackend"]

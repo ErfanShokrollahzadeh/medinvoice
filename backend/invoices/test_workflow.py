@@ -33,7 +33,15 @@ class Setup:
                          confirm=True)
 
     def post(self, action, data=None, status=200):
-        response = self.client.post(self.url + action + "/", data or {}, format="json")
+        if action == "extraction" and status == 200:
+            from .extraction.service import execute
+            with patch("invoices.extraction.service.publish"), self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(self.url + action + "/")
+                self.assertEqual(response.status_code, 202)
+            execute(self.invoice.pk, response.data["job_id"])
+            response = self.client.get(self.url + action + "/")
+        else:
+            response = self.client.post(self.url + action + "/", data or {}, format="json")
         self.assertEqual(response.status_code, status, response.data)
         return response.data
 

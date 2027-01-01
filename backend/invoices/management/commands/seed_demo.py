@@ -1,3 +1,4 @@
+from django.conf import settings
 from hashlib import sha256
 from decimal import Decimal
 from getpass import getpass
@@ -47,6 +48,8 @@ class Command(BaseCommand):
         parser.add_argument("--export", help="Write a new synthetic sample PDF")
 
     def handle(self, *args, **options):
+        if not settings.LOCAL_DEMO:
+            raise CommandError("Demo accounts disabled in deployment settings.")
         User = get_user_model()
         user, created = User.objects.get_or_create(username="demo_staff")
         group, _ = Group.objects.get_or_create(name="Staff")
@@ -66,6 +69,7 @@ class Command(BaseCommand):
             user.save()
         patient, _ = Patient.objects.get_or_create(
             reference="SYN-001", defaults={"display_name": "Synthetic Patient A"})
+        Provider.objects.get_or_create(name="Beispiel Klinik")
         provider, _ = Provider.objects.get_or_create(name="Example Clinic A")
         if not Invoice.objects.filter(uploaded_by=user).exists():
             with transaction.atomic():

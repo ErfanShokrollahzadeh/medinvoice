@@ -7,7 +7,7 @@
     "start": "next start",
     "lint": "eslint -c eslint.config.mjs app components lib tests",
     "typecheck": "tsc --noEmit",
-    "test": "tsc --project tsconfig.test.json && node --test .test-build/tests/*.test.js",
+    "test": "tsc --project tsconfig.test.json && node --test --test-reporter=tap .test-build/tests/*.test.js",
     "e2e": "playwright test"
   },
   "dependencies": {

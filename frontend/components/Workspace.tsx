@@ -1,3 +1,4 @@
+import { InvoiceFinance } from "./Finance";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ExternalLink, Trash2, ScanText, Plus } from "lucide-react";
 import {
@@ -10,6 +11,7 @@ import {
   Review,
   User,
   itemSum,
+  pollDelay,
   message,
   RequestError,
 } from "../lib/api";
@@ -77,14 +79,37 @@ export default function Workspace({ id, user }: { id: number; user: User }) {
   useEffect(() => {
     load(true).catch((e) => setError(message(e)));
   }, [load]);
+  const active =
+    data?.ex?.status === "queued" || data?.ex?.status === "processing";
+  const [pollRound, setPollRound] = useState(0);
+  const [paused, setPaused] = useState(false);
   useEffect(() => {
-    if (data?.ex?.status !== "running" || working) return;
-    const timer = setInterval(
-      () => load(false).catch((e) => setError(message(e))),
-      3000
-    );
-    return () => clearInterval(timer);
-  }, [data?.ex?.status, load, working]);
+    if (!active || working) return;
+    let cancelled = false;
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const job = await api.extraction(id);
+        if (cancelled) return;
+        if (!job || job.status === "succeeded" || job.status === "failed") {
+          await load(false);
+          return;
+        }
+        setData((previous) => previous && { ...previous, ex: job });
+      } catch (e) {
+        if (!cancelled) setError(message(e));
+      }
+      if (cancelled) return;
+      if (++attempt >= 50) setPaused(true);
+      else timer = setTimeout(poll, pollDelay(attempt));
+    }
+    timer = setTimeout(poll, pollDelay(0));
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [id, active, data?.ex?.job_id, load, working, pollRound]);
   async function act(action: Action, body?: unknown) {
     if (lock.current) return;
     if (
@@ -93,6 +118,7 @@ export default function Workspace({ id, user }: { id: number; user: User }) {
     )
       return;
     lock.current = true;
+    setPaused(false);
     setWorking(action);
     setError("");
     setNotice("");
@@ -111,7 +137,7 @@ export default function Workspace({ id, user }: { id: number; user: User }) {
           reject: "Invoice rejected.",
           acknowledge: "Warnings acknowledged.",
           reopen: "Draft reopened.",
-          extraction: "Extraction complete.",
+          extraction: "",
         }[action]
       );
     } catch (e) {
@@ -215,10 +241,9 @@ export default function Workspace({ id, user }: { id: number; user: User }) {
                 <button
                   disabled={
                     busy ||
-                    !!(
-                      ex?.status === "running" &&
-                      Date.now() - Date.parse(ex.started_at) < 90000
-                    )
+                    (active &&
+                      (!ex?.expires_at ||
+                        Date.parse(ex.expires_at) > Date.now()))
                   }
                   onClick={() => act("extraction")}
                 >
@@ -227,16 +252,43 @@ export default function Workspace({ id, user }: { id: number; user: User }) {
                 </button>
               )}
             </div>
-            {working === "extraction" ? (
-              <Loading text="Reading document…" />
-            ) : (
-              <p>
-                {ex
-                  ? [ex.status, ex.method, ex.error].filter(Boolean).join(" · ")
-                  : "Ready to extract. Review each suggestion before confirming."}
-              </p>
+            <div role="status" aria-label="Extraction job" className="stack">
+              {working === "extraction" ? (
+                <p>Requesting extraction…</p>
+              ) : !ex ? (
+                <p>
+                  Ready to extract. Review each suggestion before confirming.
+                </p>
+              ) : (
+                <>
+                  <p>
+                    {ex.status === "succeeded"
+                      ? "Completed · " + ex.method
+                      : ex.status === "failed"
+                      ? "Failed · " +
+                        ex.error.replaceAll("_", " ") +
+                        ". Retry when ready."
+                      : ex.status === "queued"
+                      ? "Queued · Waiting for a worker"
+                      : "Processing · Reading PDF and checking for scans"}
+                  </p>
+                  <p className="text-xs">
+                    Job {ex.job_id.slice(0, 8)} · Attempts {ex.attempts}
+                  </p>
+                </>
+              )}
+            </div>
+            {active && paused && (
+              <button
+                onClick={() => {
+                  setPaused(false);
+                  setPollRound((n) => n + 1);
+                }}
+              >
+                Resume status checks
+              </button>
             )}
-            {ex?.status === "completed" && (
+            {ex?.status === "succeeded" && (
               <div>
                 <h3>Extracted candidates</h3>
                 {fields.map((k) => {
@@ -407,9 +459,7 @@ export default function Workspace({ id, user }: { id: number; user: User }) {
                   </button>
                   <button
                     className="primary"
-                    disabled={
-                      ex?.status === "running" || (!dirty && i.reviewed)
-                    }
+                    disabled={active || (!dirty && i.reviewed)}
                     onClick={() => act("review", { ...form, confirm: true })}
                   >
                     Confirm review
@@ -504,6 +554,13 @@ export default function Workspace({ id, user }: { id: number; user: User }) {
               </button>
             )}
           </div>
+          {i.status === "approved" && (
+            <InvoiceFinance
+              id={id}
+              admin={user.role === "Admin"}
+              refresh={() => load(false)}
+            />
+          )}
           <section className="panel stack p-5">
             <h2>Audit history</h2>
             {[...history].reverse().map((event) => (

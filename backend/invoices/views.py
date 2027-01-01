@@ -11,8 +11,8 @@ from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
-from . import workflow
-from .extraction.service import Busy, Locked, run
+from . import finance as ledger_service, workflow
+from .extraction.service import Busy, Locked, enqueue
 from .dashboard import InvoicePagination, reviewer
 from .models import ExtractionResult, Invoice, Patient, Provider, record
 from .serializers import AuditSerializer, InvoiceSerializer, ResultSerializer
@@ -80,6 +80,8 @@ class InvoiceViewSet(mixins.CreateModelMixin, mixins.ListModelMixin,
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
+        if request.method in ("POST", "PATCH") and int(request.META.get("CONTENT_LENGTH") or 0) > 6 * 1024 * 1024:
+            raise ValidationError("Request exceeds 6 MiB.")
         if request.method in ("POST", "PATCH") and not isinstance(request.data, dict):
             raise ValidationError("Expected a request object.")
 
@@ -105,20 +107,15 @@ class InvoiceViewSet(mixins.CreateModelMixin, mixins.ListModelMixin,
             result = get_object_or_404(ExtractionResult, invoice=invoice)
             return Response(ResultSerializer(result).data)
         try:
-            result = run(invoice.pk, request.user)
+            result = enqueue(invoice.pk, request.user)
         except Locked:
             raise workflow.Conflict("Only drafts can be extracted.")
         except Busy:
             return Response({"detail": "Extraction already in progress."}, status=409)
-        code = 200
-        if result.error:
-            code = 422
-            if result.error == "timeout":
-                code = 504
-            elif result.error in {"dependency_unavailable", "worker_failed",
-                                  "document_or_worker_unavailable", "ocr_failed"}:
-                code = 503
-        return Response(ResultSerializer(result).data, status=code)
+        result.refresh_from_db()
+        return Response(ResultSerializer(result).data,
+                        status=503 if result.error == "broker_unavailable" else 202,
+                        headers={"Location": request.path, "Retry-After": "1"})
 
     def locked(self):
         invoice = get_object_or_404(Invoice.objects.select_for_update(), pk=self.kwargs["pk"])
@@ -179,3 +176,20 @@ class InvoiceViewSet(mixins.CreateModelMixin, mixins.ListModelMixin,
     @action(detail=True, methods=["post"])
     def reopen(self, request, pk=None):
         return self.change_state(request)
+
+    @action(detail=True, methods=["get", "post"])
+    def finance(self, request, pk=None):
+        if request.method == "POST":
+            return Response(ledger_service.post_entry(pk, request.user, request.data), status=201)
+        with ledger_service.read_snapshot():
+            invoice = self.get_object()
+            workflow.require_state(invoice, Invoice.Status.APPROVED)
+            return Response(ledger_service.Ledger(invoice).detail())
+
+    @action(detail=False)
+    def reports(self, request):
+        with ledger_service.read_snapshot():
+            data = ledger_service.report(request.query_params)
+        if request.query_params.get("export") == "csv":
+            return ledger_service.csv_report(data)
+        return Response(data)

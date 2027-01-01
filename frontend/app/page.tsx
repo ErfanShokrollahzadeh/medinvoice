@@ -1,6 +1,9 @@
 "use client";
 import { useState, useEffect } from "react";
 import {
+  Wallet,
+  ShieldPlus,
+  ChartColumn,
   LayoutDashboard,
   Files,
   FileUp,
@@ -16,10 +19,14 @@ import Queue from "../components/Queue";
 import Upload from "../components/Upload";
 import Workspace from "../components/Workspace";
 
+import { Reports } from "../components/Finance";
 const nav = [
   ["overview", "Overview", LayoutDashboard],
   ["invoices", "Invoices", Files],
   ["upload", "Upload PDF", FileUp],
+  ["payments", "Payments", Wallet],
+  ["reimbursements", "Reimbursements", ShieldPlus],
+  ["reports", "Reconciliation", ChartColumn],
 ] as const;
 export default function Home() {
   const [user, setUser] = useState<User | null | undefined>(undefined),
@@ -88,6 +95,7 @@ export default function Home() {
     return (
       <main className="login">
         <form
+          aria-labelledby="sign-in-title"
           className="panel stack"
           onSubmit={(e) => {
             e.preventDefault();
@@ -96,7 +104,7 @@ export default function Home() {
         >
           <Brand />
           <div>
-            <h1>Sign in</h1>
+            <h1 id="sign-in-title">Sign in</h1>
             <p>Access your invoice review workspace.</p>
           </div>
           <ErrorBox error={error} />
@@ -196,6 +204,8 @@ export default function Home() {
           <ErrorBox error={error} />
           {detail ? (
             <Workspace key={arg} id={Number(arg)} user={user} />
+          ) : ["payments", "reimbursements", "reports"].includes(section) ? (
+            <Reports key={section} section={section} />
           ) : section === "upload" ? (
             <Upload />
           ) : (

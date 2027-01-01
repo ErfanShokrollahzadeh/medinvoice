@@ -64,8 +64,13 @@ class Invoice(models.Model):
 
 class ExtractionResult(models.Model):
     invoice = models.OneToOneField(Invoice, related_name="extraction", on_delete=models.CASCADE)
+    job_id = models.UUIDField(default=uuid4, db_index=True, editable=False)
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    expires_at = models.DateTimeField(null=True, db_index=True)
     status = models.CharField(max_length=12, choices=[
-        ("running", "Running"), ("completed", "Completed"), ("failed", "Failed")])
+        ("queued", "Queued"), ("processing", "Processing"),
+        ("succeeded", "Succeeded"), ("failed", "Failed")])
     method = models.CharField(max_length=12, blank=True)
     candidates = models.JSONField(default=dict)
     evidence = models.JSONField(default=dict)
@@ -133,3 +138,53 @@ def record(invoice, actor, action, fields=(), previous=None, reason="", acknowle
                             changed_fields=sorted(fields), reason=reason,
                             previous_state=invoice.status if previous is None else previous,
                             new_state=invoice.status, acknowledged=list(acknowledged))
+
+
+class FinancialEntry(models.Model):
+    """Positive magnitudes only. The operation determines the sign."""
+    objects = AuditQuerySet.as_manager()
+    invoice = models.ForeignKey(Invoice, on_delete=models.PROTECT)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+    date = models.DateField()
+    reference = models.CharField(max_length=64)
+    notes = models.CharField(max_length=300, blank=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    currency = models.CharField(max_length=3, choices=Invoice.Currency.choices)
+    reversal_of = models.OneToOneField("self", null=True, on_delete=models.PROTECT, related_name="reversal")
+
+    class Meta:
+        abstract = True
+        ordering = ["pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["invoice", "reference"], name="%(class)s_reference"),
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="%(class)s_positive"),
+            models.CheckConstraint(condition=models.Q(currency__in=Invoice.Currency.values), name="%(class)s_currency"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValueError("Financial history is append-only.")
+        kwargs["force_insert"] = True
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError("Financial history is append-only.")
+
+
+class Payment(FinancialEntry):
+    pass
+
+
+class Reimbursement(FinancialEntry):
+    kind = models.CharField(max_length=12, choices=[(k, k) for k in ("claim", "receipt", "reject", "void", "reverse")])
+    claim = models.ForeignKey("self", null=True, related_name="events", on_delete=models.PROTECT)
+    expected = models.DecimalField(max_digits=12, decimal_places=2, null=True)
+
+    class Meta(FinancialEntry.Meta):
+        constraints = FinancialEntry.Meta.constraints + [
+            models.CheckConstraint(condition=(
+                models.Q(kind="claim", expected__isnull=False, expected__gt=0, expected__lte=models.F("amount"))
+                | (~models.Q(kind="claim") & models.Q(expected__isnull=True))
+            ), name="claim_expected_range")
+        ]

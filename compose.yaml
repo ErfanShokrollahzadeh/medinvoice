@@ -1,3 +1,14 @@
+x-app: &app
+  build: ./backend
+  env_file: ${MEDINVOICE_ENV_FILE:-.env}
+  environment:
+    POSTGRES_HOST: db
+    POSTGRES_PORT: "5432"
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY}
+    REDIS_URL: redis://redis:6379/0
+    USE_SQLITE: "0"
+  restart: unless-stopped
+
 services:
   db:
     image: postgres:18
@@ -12,27 +23,71 @@ services:
       interval: 3s
       timeout: 5s
       retries: 20
-  backend:
+  redis:
+    image: redis:7.4-alpine
+    command: redis-server --appendonly yes --maxmemory-policy noeviction
+    volumes:
+      - broker:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+  storage:
     build: ./backend
-    env_file: .env
-    environment:
-      POSTGRES_HOST: db
-      POSTGRES_PORT: "5432"
-      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY}
+    user: "0:0"
+    command: ["chown", "-R", "10001:10001", "/app/private"]
+    volumes:
+      - documents:/app/private
+  backend:
+    <<: *app
     depends_on:
       db:
         condition: service_healthy
+      storage:
+        condition: service_completed_successfully
     volumes:
       - documents:/app/private
     ports:
       - "127.0.0.1:8000:8000"
-    command: sh -c "python manage.py migrate && python manage.py runserver --insecure 0.0.0.0:8000"
+    command: sh -c "python manage.py migrate --noinput && exec python manage.py runserver --insecure --noreload 0.0.0.0:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+  worker:
+    <<: *app
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - documents:/app/private:ro
+    command: ["celery", "-A", "config.celery:app", "worker", "--concurrency=2", "--max-tasks-per-child=40", "--loglevel=WARNING"]
+    init: true
+    mem_limit: 2g
+    stop_grace_period: 70s
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config.celery:app inspect ping -d celery@$$HOSTNAME --timeout=3 | grep -q pong"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+  recovery:
+    <<: *app
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: ["python", "manage.py", "recover_jobs", "--loop"]
   frontend:
     build:
       context: ./frontend
       target: local
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     ports:
       - "127.0.0.1:3000:3000"
     healthcheck:
@@ -41,5 +96,6 @@ services:
       timeout: 8s
       retries: 25
 volumes:
+  broker:
   database:
   documents:

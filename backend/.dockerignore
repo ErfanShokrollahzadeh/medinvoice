@@ -4,3 +4,9 @@ private
 __pycache__
 **/__pycache__
 *.pdf
+*.log
+*.dump
+*.sql
+*.key
+*.pem
+staticfiles

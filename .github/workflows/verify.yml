@@ -1,0 +1,22 @@
+name: MedInvoice verification
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  full-stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify isolated PostgreSQL, Redis, worker, API and dashboard
+        run: bash verify-phase6.sh
+      - name: Save synthetic test reports and browser captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: medinvoice-verification
+          path: artifacts/
+          retention-days: 7
+          if-no-files-found: warn

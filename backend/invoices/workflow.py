@@ -55,7 +55,7 @@ def reason_for(data):
 
 def review(invoice, actor, data):
     require_state(invoice, S.DRAFT)
-    if getattr(getattr(invoice, "extraction", None), "status", "") == "running":
+    if getattr(getattr(invoice, "extraction", None), "status", "") in ("queued", "processing"):
         raise Conflict("Wait for extraction to finish.")
     if data.get("confirm") is not True:
         raise ValidationError({"confirm": "Explicit human confirmation is required."})

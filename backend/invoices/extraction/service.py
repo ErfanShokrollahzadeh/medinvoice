@@ -1,4 +1,6 @@
 import hashlib
+import logging
+from uuid import uuid4
 import json
 import os
 import signal
@@ -47,7 +49,7 @@ def duplicate_flags(invoice, candidates):
         if not provider or not number:
             continue
         if (others.filter(provider__name__iexact=provider, number__iexact=number).exists()
-                or others.filter(extraction__status="completed",
+                or others.filter(extraction__status="succeeded",
                                  extraction__candidates__provider_name__iexact=provider,
                                  extraction__candidates__number__iexact=number).exists()):
             flags.append("same_provider_number")
@@ -59,28 +61,76 @@ class Locked(Exception):
     pass
 
 
-def run(invoice_id, actor=None):
-    # Lock only during claim. A crashed worker's lease expires after 90 seconds.
-    with transaction.atomic():
-        invoice = Invoice.objects.select_for_update().get(pk=invoice_id)
-        if invoice.status != Invoice.Status.DRAFT:
-            raise Locked
-        actor = actor or invoice.uploaded_by
-        now = timezone.now()
-        result = ExtractionResult.objects.filter(invoice=invoice).first()
-        if result and result.status == "running" and result.started_at > now - timedelta(seconds=90):
+ACTIVE = ("queued", "processing")
+MAX_ATTEMPTS = 2
+TRANSIENT = {"timeout", "worker_failed", "document_or_worker_unavailable"}
+log = logging.getLogger(__name__)
+
+
+def publish(invoice_id, job_id, delay):
+    from ..tasks import extract_invoice
+    extract_invoice.apply_async(args=[invoice_id, job_id], countdown=delay, retry=False)
+
+
+def dispatch(invoice_id, job_id, delay=0):
+    try:
+        publish(invoice_id, job_id, delay)
+    except Exception:
+        # Publishing can fail after delivery. Never invalidate a task already claimed.
+        log.warning("publish_failed", extra={"event": "publish_failed"})
+        with transaction.atomic():
+            invoice = Invoice.objects.select_for_update().get(pk=invoice_id)
+            result = ExtractionResult.objects.filter(invoice=invoice, job_id=job_id, status="queued").first()
+            if result:
+                finish(invoice, result, {"error": "broker_unavailable"})
+
+
+def queue(result, delay=0):
+    invoice_id, job_id = result.invoice_id, str(result.job_id)
+    transaction.on_commit(lambda: dispatch(invoice_id, job_id, delay))
+
+
+def finish(invoice, result, payload):
+    result.status = "failed" if "error" in payload else "succeeded"
+    for field, value in payload.items():
+        setattr(result, field, value)
+    result.finished_at = timezone.now()
+    result.expires_at = None
+    result.save()
+    action = "extraction_failed" if result.error else "extraction_completed"
+    record(invoice, result.requested_by, action)
+    log.info(action, extra={"event": action})
+
+
+@transaction.atomic
+def enqueue(invoice_id, actor):
+    invoice = Invoice.objects.select_for_update().get(pk=invoice_id)
+    if invoice.status != Invoice.Status.DRAFT:
+        raise Locked
+    now = timezone.now()
+    result = ExtractionResult.objects.filter(invoice=invoice).first()
+    if result and result.status in ACTIVE:
+        if result.expires_at and result.expires_at > now:
             raise Busy
-        if result and result.status == "completed":
-            ExtractionSnapshot.objects.create(
-                invoice=invoice, started_at=result.started_at, method=result.method,
-                candidates=result.candidates, warnings=result.warnings, evidence=result.evidence)
-        invoice.reviewed = False
-        invoice.acknowledged = []
-        invoice.save(update_fields=["reviewed", "acknowledged"])
-        record(invoice, actor, "extraction_started")
-        result, _ = ExtractionResult.objects.update_or_create(
-            invoice=invoice, defaults=dict(status="running", started_at=now, finished_at=None,
-                                           candidates={}, evidence={}, warnings=[], error="", method=""))
+        finish(invoice, result, {"error": "lease_expired"})
+    if result and result.status == "succeeded":
+        ExtractionSnapshot.objects.create(
+            invoice=invoice, started_at=result.started_at, method=result.method,
+            candidates=result.candidates, warnings=result.warnings, evidence=result.evidence)
+    invoice.reviewed = False
+    invoice.acknowledged = []
+    invoice.save(update_fields=["reviewed", "acknowledged"])
+    record(invoice, actor, "extraction_started")
+    result, _ = ExtractionResult.objects.update_or_create(invoice=invoice, defaults=dict(
+        requested_by=actor, job_id=uuid4(), attempts=0, status="queued", started_at=now,
+        expires_at=now+timedelta(minutes=3), finished_at=None, candidates={}, evidence={},
+        warnings=[], error="", method=""))
+    queue(result)
+    return result
+
+
+def process(invoice):
+    invoice_id = invoice.pk
     try:
         with invoice.document.open("rb") as source:
             data = source.read(MAX_BYTES + 1)
@@ -95,13 +145,53 @@ def run(invoice_id, actor=None):
                 payload = run_worker(data)
     except (OSError, ValueError):
         payload = {"error": "document_or_worker_unavailable"}
-    status = "failed" if "error" in payload else "completed"
-    # A late worker cannot replace a newer attempt.
+    return payload
+
+
+def execute(invoice_id, job_id):
+    # An attempt number fences late completions, even on redelivery of the same UUID.
     with transaction.atomic():
         invoice = Invoice.objects.select_for_update().get(pk=invoice_id)
-        if not ExtractionResult.objects.filter(pk=result.pk, started_at=now, status="running").update(
-                **payload, status=status, finished_at=timezone.now()):
-            raise Busy
-        record(invoice, actor, "extraction_" + status)
-        result.refresh_from_db()
-    return result
+        result = ExtractionResult.objects.filter(invoice=invoice, job_id=job_id, status="queued").first()
+        if not result:
+            return
+        result.attempts += 1
+        attempt = result.attempts
+        result.status = "processing"
+        result.expires_at = timezone.now() + timedelta(seconds=90)
+        result.save()
+    try:
+        payload = process(invoice)
+    except Exception:
+        payload = {"error": "worker_failed"}
+    with transaction.atomic():
+        invoice = Invoice.objects.select_for_update().get(pk=invoice_id)
+        result = ExtractionResult.objects.filter(invoice=invoice, job_id=job_id,
+            status="processing", attempts=attempt).first()
+        if not result:
+            return
+        if payload.get("error") in TRANSIENT and attempt < MAX_ATTEMPTS:
+            requeue(result)
+        else:
+            finish(invoice, result, payload)
+
+
+def requeue(result):
+    result.status = "queued"
+    result.expires_at = timezone.now() + timedelta(minutes=3)
+    result.save()
+    queue(result, delay=3)
+
+
+def recover():
+    expired = ExtractionResult.objects.filter(status__in=ACTIVE, expires_at__lte=timezone.now())
+    for pk in list(expired.values_list("invoice_id", flat=True)[:100]):
+        with transaction.atomic():
+            invoice = Invoice.objects.select_for_update().get(pk=pk)
+            result = expired.filter(invoice=invoice, expires_at__lte=timezone.now()).first()
+            if not result:
+                continue
+            if result.status == "processing" and result.attempts < MAX_ATTEMPTS:
+                requeue(result)
+            else:
+                finish(invoice, result, {"error": "lease_expired"})

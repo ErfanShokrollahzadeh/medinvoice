@@ -37,7 +37,10 @@ export type Candidate = {
 export type Extraction = {
   started_at: string;
   method: string;
-  status: "running" | "failed" | "completed";
+  status: "queued" | "processing" | "failed" | "succeeded";
+  job_id: string;
+  attempts: number;
+  expires_at: string | null;
   warnings: string[];
   duplicates: string[];
   error: string;
@@ -111,7 +114,66 @@ async function request<T>(
   return result as T;
 }
 export const base = (id: number) => "invoices/" + id + "/";
+export type FinanceKind =
+  | "payment"
+  | "reverse_payment"
+  | "claim"
+  | "receipt"
+  | "reverse"
+  | "reject"
+  | "void";
+export type Balances = Record<
+  | "paid"
+  | "outstanding"
+  | "claimed"
+  | "expected"
+  | "received"
+  | "due"
+  | "out_of_pocket"
+  | "total",
+  string
+>;
+export type FinancialRow = Balances & {
+  id: number;
+  number: string;
+  provider: string;
+  issue_date: string;
+  currency: string;
+  payment_status: string;
+  claim_status: string;
+  claim_id: number | null;
+  flags: string[];
+};
+export type Transaction = {
+  id: number;
+  kind: FinanceKind;
+  date: string;
+  amount: string;
+  expected: string | null;
+  currency: string;
+  actor: string;
+  notes: string;
+  status: string;
+  reference: string;
+  reversal_of: number | null;
+};
+export type Ledger = { summary: FinancialRow; history: Transaction[] };
+export type Report = { rows: FinancialRow[]; totals: Record<string, Balances> };
+export type FinanceInput = {
+  kind: FinanceKind;
+  reference: string;
+  date: string;
+  notes: string;
+  currency: string;
+  target?: number;
+  amount?: string;
+  expected?: string;
+};
 export const api = {
+  finances: (id: number) => request<Ledger>(base(id) + "finance/"),
+  record: (id: number, data: FinanceInput) =>
+    request<Ledger>(base(id) + "finance/", "POST", data),
+  reports: (query: string) => request<Report>("invoices/reports/?" + query),
   session: () => request<{ user: User | null }>("session/"),
   login: (username: string, password: string) =>
     request<{ user: User }>("session/", "POST", { username, password }),
@@ -180,4 +242,8 @@ export function validateFile(file: File) {
   if (!file.size || file.size > 5 * 1024 * 1024)
     return "Choose a nonempty PDF up to 5 MiB.";
   return "";
+}
+
+export function pollDelay(attempt: number) {
+  return Math.min(8000, 1000 * 2 ** Math.min(attempt, 3));
 }

@@ -52,7 +52,7 @@ def body(media, properties, required=None):
 result_ref = {"$ref": "#/components/schemas/ExtractionResult"}
 result_schema = {"type": "object", "properties": {
     "invoice": {"type": "integer"},
-    "status": {"type": "string", "enum": ["running", "completed", "failed"]},
+    "status": {"type": "string", "enum": ["queued", "processing", "succeeded", "failed"]},
     "method": {"type": "string", "enum": ["", "pypdf", "ocr", "mixed"]},
     "error": {"type": "string"},
     "warnings": {"type": "array", "items": {"type": "string"}},
@@ -67,18 +67,19 @@ result_schema = {"type": "object", "properties": {
     "evidence": {"type": "object", "additionalProperties": {"type": "array",
                  "items": {"type": "object", "properties": {
                      "page": {"type": "integer"}, "excerpt": {"type": "string"}}}}},
+    "job_id": {"type": "string", "format": "uuid"},
+    "attempts": {"type": "integer"},
+    "expires_at": {"type": "string", "format": "date-time", "nullable": True},
     "started_at": {"type": "string", "format": "date-time"},
     "finished_at": {"type": "string", "format": "date-time", "nullable": True},
 }}
 
 
 def extraction_post():
-    spec = operation("Extract or retry without applying candidates", result_ref)
+    spec = operation("Queue PDF extraction and poll GET for results", result_ref, "202")
     spec["responses"]["409"] = {"description": "Another attempt owns the invoice"}
-    for status, description in [("422", "Unreadable or unsupported document"),
-                                ("503", "Worker or OCR unavailable"), ("504", "Timeout")]:
-        spec["responses"][status] = {"description": description,
-                                      "content": {"application/json": {"schema": result_ref}}}
+    spec["responses"]["503"] = {"description": "Broker unavailable. Retry after recovery.",
+                                 "content": {"application/json": {"schema": result_ref}}}
     return spec
 
 
@@ -151,10 +152,45 @@ def dashboard_paths():
     }
 
 
+def finance_paths():
+    from .finance import MONEY, OPERATIONS
+
+    money = {"type": "string", "example": "1000.00"}
+    row = {"type": "object", "properties": {
+        **{key: money for key in MONEY},
+        **{key: {"type": "string"} for key in ("number", "provider", "issue_date", "currency",
+                                               "payment_status", "claim_status")},
+        "id": {"type": "integer"}, "claim_id": {"type": "integer", "nullable": True}, "flags": strings}}
+    ledger = {"type": "object", "properties": {
+        "summary": row, "history": {"type": "array", "items": {"type": "object"}}}}
+    command = body("application/json", {
+        "kind": {"type": "string", "enum": list(OPERATIONS)}, "reference": {"type": "string"},
+        "date": {"type": "string", "format": "date"}, "currency": metadata["currency"],
+        "amount": money, "expected": money, "target": {"type": "integer"}, "notes": {"type": "string"},
+    }, ["kind", "reference", "date", "currency"])
+    command["content"]["application/json"]["example"] = {
+        "kind": "payment", "reference": "PAY-A", "date": "2026-10-01", "currency": "EUR", "amount": "1000.00"}
+    report = operation("Approved invoice summaries grouped by currency", {
+        "type": "object", "properties": {"rows": {"type": "array", "items": row}, "totals": {"type": "object"}}},
+        parameters=[{"name": key, "in": "query", "schema": {"type": "string"}} for key in (
+            "date_from", "date_to", "provider", "currency", "payment_status", "claim_status", "export")])
+    report["responses"]["200"]["content"]["text/csv"] = {"schema": {"type": "string"}}
+    return {
+        "/api/invoices/reports/": {"get": report},
+        "/api/invoices/{id}/finance/": {
+            "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+            "get": operation("Simulated balances and transaction history", ledger),
+            "post": operation("Admin only · record simulated entry", ledger, "201", requestBody=command,
+                              description="Use amount for payment, claim and receipt. Claims also need expected. "
+                              "Receipts and corrections require target ID. Corrections require notes. "
+                              "References are unique per invoice.")},
+    }
+
+
 def schema(request):
     return JsonResponse({
         "openapi": "3.0.3",
-        "info": {"title": "MedInvoice", "version": "4.0",
+        "info": {"title": "MedInvoice", "version": "6.0",
                  "description": "Synthetic data only. Log in at /api/login/ first. "
                                 "Writes require X-CSRFToken. PDF limit 5 MiB."},
         "security": [{"session": []}],
@@ -171,6 +207,7 @@ def schema(request):
         "paths": {
             **workflow_paths(),
             **dashboard_paths(),
+            **finance_paths(),
             "/api/invoices/": {
                 "get": operation("List invoices", page, parameters=[
                     {"name": "search", "in": "query", "schema": {"type": "string"}},

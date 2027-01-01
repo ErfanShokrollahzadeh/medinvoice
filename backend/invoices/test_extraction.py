@@ -1,3 +1,4 @@
+from datetime import timedelta
 from importlib.util import find_spec
 from shutil import which
 from tempfile import TemporaryDirectory
@@ -101,6 +102,14 @@ class WorkerTests(SimpleTestCase):
 
 
 class WorkflowTests(APITestCase):
+    def extract(self, url):
+        from .extraction.service import execute
+        with patch("invoices.extraction.service.publish") as publish, self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url)
+            self.assertEqual(response.status_code, 202)
+        execute(*publish.call_args.args[:2])
+        return self.client.get(url)
+
     def setUp(self):
         folder = self.enterContext(TemporaryDirectory())
         self.enterContext(self.settings(MEDIA_ROOT=folder))
@@ -123,23 +132,25 @@ class WorkflowTests(APITestCase):
             self.assertEqual(self.client.post(self.url).status_code, 403)
 
     @patch("invoices.extraction.service.run_worker", side_effect=[
-        {"error": "timeout"}, payload(DE), payload(EN)])
+        {"error": "timeout"}, {"error": "timeout"}, payload(DE), payload(EN)])
     def test_retry_preserves_review(self, worker):
-        self.assertEqual(self.client.post(self.url).status_code, 504)
+        self.assertEqual(self.extract(self.url).data["status"], "queued")
+        from .extraction.service import execute
+        execute(self.pk, str(ExtractionResult.objects.get().job_id))
         self.assertEqual(self.client.get(self.url).data["status"], "failed")
-        self.assertEqual(self.client.post(self.url).status_code, 200)
+        self.assertEqual(self.extract(self.url).status_code, 200)
         edits = {"number": "MANUAL", "total": "80.00"}
         self.assertEqual(self.client.patch(self.detail, edits).status_code, 200)
-        self.assertEqual(self.client.post(self.url).data["candidates"]["number"], "EN-456")
+        self.assertEqual(self.extract(self.url).data["candidates"]["number"], "EN-456")
         self.assertEqual(ExtractionResult.objects.count(), 1)
         self.assertTrue(edits.items() <= self.client.get(self.detail).data.items())
 
     @patch("invoices.extraction.service.run_worker", return_value=payload(DE))
     def test_duplicates(self, worker):
         self.create(DE)
-        self.assertEqual(self.client.post(self.url).data["duplicates"], ["identical_file"])
+        self.assertEqual(self.extract(self.url).data["duplicates"], ["identical_file"])
         other = self.create(EN)
-        response = self.client.post(f"/api/invoices/{other}/extraction/")
+        response = self.extract(f"/api/invoices/{other}/extraction/")
         self.assertEqual(response.data["duplicates"], ["same_provider_number"])
         provider = Provider.objects.create(name="Fake")
         Invoice.objects.all().update(provider=provider, number="same")
@@ -147,18 +158,18 @@ class WorkflowTests(APITestCase):
         self.assertIn("same_provider_number", self.client.get(self.url).data["duplicates"])
 
     def test_busy(self):
-        ExtractionResult.objects.create(invoice_id=self.pk, status="running", started_at=timezone.now())
+        ExtractionResult.objects.create(invoice_id=self.pk, status="processing", requested_by=self.staff, expires_at=timezone.now()+timedelta(seconds=90), started_at=timezone.now())
         self.assertEqual(self.client.post(self.url).status_code, 409)
-        self.assertEqual(self.client.get(self.url).data["status"], "running")
+        self.assertEqual(self.client.get(self.url).data["status"], "processing")
 
     @patch("invoices.extraction.service.run_worker", return_value={"error": "encrypted_pdf"})
     def test_stale_claim_and_safe_error(self, worker):
         from datetime import timedelta
 
-        ExtractionResult.objects.create(invoice_id=self.pk, status="running",
+        ExtractionResult.objects.create(invoice_id=self.pk, status="processing", requested_by=self.staff,
                                         started_at=timezone.now() - timedelta(minutes=2))
-        response = self.client.post(self.url)
-        self.assertEqual(response.status_code, 422)
+        response = self.extract(self.url)
+        self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["error"], "encrypted_pdf")
         self.assertNotIn(Invoice.objects.get().document.name, response.content.decode())
 
@@ -178,7 +189,7 @@ class ConcurrentTests(TransactionTestCase):
         from threading import Event
 
         from django.db import connections
-        from .extraction.service import Busy, run
+        from .extraction.service import Busy, enqueue, execute
 
         folder = self.enterContext(TemporaryDirectory())
         self.enterContext(self.settings(MEDIA_ROOT=folder))
@@ -194,18 +205,20 @@ class ConcurrentTests(TransactionTestCase):
 
         def first_request():
             try:
-                return run(invoice.pk).status
+                job = enqueue(invoice.pk, invoice.uploaded_by)
+                execute(invoice.pk, str(job.job_id))
+                return ExtractionResult.objects.get(pk=job.pk).status
             finally:
                 connections.close_all()
 
-        with patch("invoices.extraction.service.run_worker", wait_for_second_request):
+        with patch("invoices.extraction.service.publish"), patch("invoices.extraction.service.run_worker", wait_for_second_request):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 first = pool.submit(first_request)
                 try:
                     self.assertTrue(started.wait(5))
                     with self.assertRaises(Busy):
-                        run(invoice.pk)
+                        enqueue(invoice.pk, invoice.uploaded_by)
                 finally:
                     resume.set()
-                self.assertEqual(first.result(), "completed")
+                self.assertEqual(first.result(), "succeeded")
         self.assertEqual(ExtractionResult.objects.count(), 1)

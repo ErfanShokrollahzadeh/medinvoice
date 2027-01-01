@@ -1,45 +1,55 @@
-"""Run through manage.py shell. Roll back synthetic records and isolate PDFs."""
-from tempfile import TemporaryDirectory
+"""Live integration checks. Run only inside the disposable verification project."""
+import os
+import time
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import Group
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import connection, transaction
-from django.test import override_settings
+from django.db import connection
 from rest_framework.test import APIClient
 
+from config.celery import app
 from invoices.management.commands.demo_pdfs import DE, EN, demo_pdf, scanned
 
-print("Database:", connection.vendor)
-failures = []
-with TemporaryDirectory() as folder, override_settings(MEDIA_ROOT=folder), transaction.atomic():
-    user = get_user_model().objects.create_user("verify_phase2_" + folder.split("/")[-1])
-    user.groups.add(Group.objects.get(name="Staff"))
-    client = APIClient(HTTP_HOST="localhost")
-    client.force_authenticate(user)
-    for name, pdf, currency, method, number in [
-        ("german", demo_pdf(DE), "EUR", "pypdf", "DE-123"),
-        ("english", demo_pdf(EN), "USD", "pypdf", "EN-456"),
-        ("scan", scanned(), "USD", "ocr", "EN-456"),
-    ]:
-        file = SimpleUploadedFile(name + ".pdf", pdf, "application/pdf")
-        upload = client.post("/api/invoices/", {"document": file, "currency": currency})
-        print(name, "upload", upload.status_code)
-        if upload.status_code != 201:
-            failures.append(name)
-            continue
-        url = f"/api/invoices/{upload.data['id']}/extraction/"
-        run = client.post(url)
+if not settings.LOCAL_DEMO or os.getenv("VERIFICATION_STACK") != "1":
+    raise SystemExit("Use verify-phase6.sh in a disposable project.")
+if connection.vendor != "postgresql" or app.conf.task_always_eager or not app.control.ping(timeout=2):
+    raise SystemExit("PostgreSQL and a live non-eager Celery worker are required.")
+
+client = APIClient(HTTP_HOST="localhost")
+client.force_authenticate(get_user_model().objects.get(username="phase4_staff"))
+
+
+def wait_for_job(url):
+    queued = client.post(url)
+    if queued.status_code != 202:
+        raise SystemExit(f"Unexpected enqueue HTTP {queued.status_code}")
+    deadline = time.monotonic() + 130
+    while time.monotonic() < deadline:
         read = client.get(url)
-        print(name, "POST", run.status_code, "GET", read.status_code,
-              run.data.get("error") or run.data.get("method"))
-        expected = {"number": number, "currency": currency, "total": "1234.56",
-                    "issue_date": "2026-03-15"}
-        if not (run.status_code == read.status_code == 200 and
-                read.data["status"] == "completed" and read.data["method"] == method and
-                expected.items() <= read.data["candidates"].items() and
-                read.data["evidence"]["total"][0]["page"] == 1):
-            failures.append(name)
-    transaction.set_rollback(True)
-if failures:
-    raise SystemExit("Extraction verification failed for " + ", ".join(failures))
+        if read.status_code != 200 or read.data["job_id"] != queued.data["job_id"]:
+            raise SystemExit("Job identity or status endpoint failed")
+        if read.data["status"] == "succeeded" and read.data["attempts"] > 0:
+            return read.data
+        if read.data["status"] == "failed":
+            raise SystemExit("Worker failed: " + read.data["error"])
+        time.sleep(0.5)
+    raise SystemExit("Worker did not finish in time")
+
+
+for name, pdf, currency, method, number in [
+    ("german", demo_pdf(DE), "EUR", "pypdf", "DE-123"),
+    ("english", demo_pdf(EN), "USD", "pypdf", "EN-456"),
+    ("scan", scanned(), "USD", "ocr", "EN-456"),
+]:
+    file = SimpleUploadedFile(name + ".pdf", pdf, "application/pdf")
+    upload = client.post("/api/invoices/", {"document": file, "currency": currency})
+    if upload.status_code != 201:
+        raise SystemExit("Upload failed")
+    base = f"/api/invoices/{upload.data['id']}/"
+    result = wait_for_job(base + "extraction/")
+    expected = {"number": number, "currency": currency, "total": "1234.56", "issue_date": "2026-03-15"}
+    if (result["method"] != method or not expected.items() <= result["candidates"].items()
+            or result["evidence"]["total"][0]["page"] != 1):
+        raise SystemExit(f"Unexpected {name} candidates")
+    print(name, method, "succeeded", result["attempts"])

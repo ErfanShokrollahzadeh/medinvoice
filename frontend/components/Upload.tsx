@@ -34,10 +34,10 @@ export default function Upload() {
   return (
     <div className="max-w-2xl mx-auto stack">
       <div>
-        <h1>Upload invoice</h1>
+        <h1 id="upload-title">Upload invoice</h1>
         <p>Create a draft from one synthetic PDF.</p>
       </div>
-      <section className="panel stack p-6">
+      <section className="panel stack p-6" aria-labelledby="upload-title">
         <label
           className={"drop " + (over ? "over" : "")}
           onDragOver={(e) => {

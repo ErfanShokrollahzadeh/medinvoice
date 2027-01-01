@@ -1,0 +1,15 @@
+# Example for a host TLS proxy. Requires separate private configuration.
+services:
+  backend:
+    command: ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--timeout", "30", "config.wsgi:application"]
+    environment:
+      MEDINVOICE_ENV: deployment
+  worker:
+    environment:
+      MEDINVOICE_ENV: deployment
+  recovery:
+    environment:
+      MEDINVOICE_ENV: deployment
+  frontend:
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>{if(!r.ok)process.exit(1)})"]
