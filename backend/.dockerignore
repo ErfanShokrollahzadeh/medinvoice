@@ -1,0 +1,6 @@
+.env*
+*.sqlite3*
+private
+__pycache__
+**/__pycache__
+*.pdf

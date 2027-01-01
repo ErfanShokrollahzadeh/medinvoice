@@ -1,0 +1,5 @@
+<!doctype html>
+<title>MedInvoice login</title>
+<h1>MedInvoice</h1>
+<p>Local demo. Use synthetic data only.</p>
+<form method="post">{% csrf_token %}{{ form.as_p }}<button>Log in</button></form>

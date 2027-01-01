@@ -1,0 +1,17 @@
+<!doctype html>
+<title>MedInvoice API</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui.css">
+<a href="/api/login/">Log in</a> · <a href="/api/schema/">OpenAPI JSON</a>
+<form method="post" action="/api/logout/">{% csrf_token %}<button>Log out</button></form>
+<div id="swagger"></div>
+<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui-bundle.js"></script>
+<script>
+SwaggerUIBundle({
+  url: "/api/schema/", dom_id: "#swagger", validatorUrl: null,
+  requestInterceptor(req) {
+    if (new URL(req.url, location.href).origin === location.origin)
+      req.headers["X-CSRFToken"] = document.querySelector('[name=csrfmiddlewaretoken]').value;
+    return req;
+  }
+});
+</script>

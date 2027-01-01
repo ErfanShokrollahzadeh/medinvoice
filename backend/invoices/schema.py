@@ -1,0 +1,166 @@
+"""Small explicit OpenAPI contract shared by the upload and edit operations."""
+from django.http import JsonResponse
+from django.shortcuts import render
+
+from .models import Invoice
+
+
+def docs(request):
+    return render(request, "docs.html")
+
+
+metadata = {
+    "number": {"type": "string", "maxLength": 64},
+    "patient": {"type": "integer", "nullable": True},
+    "provider": {"type": "integer", "nullable": True},
+    "issue_date": {"type": "string", "format": "date", "nullable": True},
+    "total": {"type": "string", "nullable": True, "example": "42.50",
+              "description": "Nonnegative decimal, up to 10 whole digits and 2 fractional digits"},
+    "currency": {"type": "string", "enum": Invoice.Currency.values},
+
+}
+record = {"$ref": "#/components/schemas/Invoice"}
+page = {"type": "object", "properties": {
+    "count": {"type": "integer"},
+    "next": {"type": "string", "nullable": True},
+    "previous": {"type": "string", "nullable": True},
+    "results": {"type": "array", "items": record},
+}}
+
+
+def operation(summary, result=record, status="200", **kwargs):
+    return {
+        "summary": summary, **kwargs,
+        "responses": {
+            status: {"description": "Success", "content": {"application/json": {"schema": result}}},
+            "409": {"description": "Invoice state conflicts with this action"},
+            "400": {"description": "Invalid input"},
+            "403": {"description": "Login, reviewer role or CSRF token missing"},
+            "404": {"description": "Invoice or page not found"},
+        },
+    }
+
+
+def body(media, properties, required=None):
+    shape = {"type": "object", "properties": properties, "additionalProperties": False,
+             "minProperties": 1}
+    if required:
+        shape["required"] = required
+    return {"required": True, "content": {media: {"schema": shape}}}
+
+
+result_ref = {"$ref": "#/components/schemas/ExtractionResult"}
+result_schema = {"type": "object", "properties": {
+    "invoice": {"type": "integer"},
+    "status": {"type": "string", "enum": ["running", "completed", "failed"]},
+    "method": {"type": "string", "enum": ["", "pypdf", "ocr", "mixed"]},
+    "error": {"type": "string"},
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "duplicates": {"type": "array", "items": {"type": "string",
+                   "enum": ["identical_file", "same_provider_number"]}},
+    "candidates": {"type": "object", "properties": {
+        **{name: {"type": "string", "nullable": True} for name in
+           ("number", "provider_name", "patient_reference", "issue_date", "currency", "total")},
+        "items": {"type": "array", "nullable": True, "items": {"type": "object",
+                  "properties": {"description": {"type": "string"}, "amount": {"type": "string"}}}},
+    }},
+    "evidence": {"type": "object", "additionalProperties": {"type": "array",
+                 "items": {"type": "object", "properties": {
+                     "page": {"type": "integer"}, "excerpt": {"type": "string"}}}}},
+    "started_at": {"type": "string", "format": "date-time"},
+    "finished_at": {"type": "string", "format": "date-time", "nullable": True},
+}}
+
+
+def extraction_post():
+    spec = operation("Extract or retry without applying candidates", result_ref)
+    spec["responses"]["409"] = {"description": "Another attempt owns the invoice"}
+    for status, description in [("422", "Unreadable or unsupported document"),
+                                ("503", "Worker or OCR unavailable"), ("504", "Timeout")]:
+        spec["responses"][status] = {"description": description,
+                                      "content": {"application/json": {"schema": result_ref}}}
+    return spec
+
+
+strings = {"type": "array", "items": {"type": "string"}}
+editable = {**metadata, "items": {
+    "type": "array", "maxItems": 200,
+    "items": {"type": "object", "required": ["description", "amount"],
+              "properties": {"description": {"type": "string", "maxLength": 200},
+                             "amount": {"type": "string", "example": "10.00"}}}}}
+review_result = {"type": "object", "properties": {"invoice": record, "warnings": strings}}
+reason = {"type": "string", "maxLength": 300, "example": "Checked synthetic original"}
+audit_event = {"type": "object", "properties": {
+    **{key: {"type": "integer"} for key in ("id", "actor", "invoice")},
+    **{key: {"type": "string"} for key in ("action", "previous_state", "new_state", "reason")},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "changed_fields": strings, "acknowledged": strings,
+}}
+
+
+def workflow_paths():
+    review_body = body("application/json", {
+        **editable, "confirm": {"type": "boolean", "enum": [True]},
+        "accept": {"type": "array", "items": {"type": "string", "enum": [
+            "number", "issue_date", "total", "currency", "items"]}}}, ["confirm"])
+    review_body["content"]["application/json"]["example"] = {
+        "confirm": True, "patient": 1, "provider": 1,
+        "accept": ["number", "issue_date", "currency", "total", "items"]}
+    routes = {
+        "submit": {"post": operation("Submit confirmed draft for Admin decision")},
+        "approve": {"post": operation("Admin only · approve after warning checks")},
+        "reject": {"post": operation("Admin only · reject for correction",
+                   requestBody=body("application/json", {"reason": reason}, ["reason"]))},
+        "reopen": {"post": operation("Return rejected invoice to draft")},
+        "review": {"get": operation("Inspect metadata and current warnings", review_result),
+                   "post": operation("Confirm draft fields and selected candidates", review_result,
+                                     requestBody=review_body)},
+        "acknowledge": {"post": operation("Acknowledge exact warning list with a reason",
+            requestBody=body("application/json", {"warnings": strings, "reason": reason},
+                             ["warnings", "reason"]))},
+        "audit": {"get": operation("Read chronological history", {"type": "array", "items": audit_event})},
+    }
+    parameter = {"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}
+    return {"/api/invoices/{id}/" + name + "/": {"parameters": [parameter], **route}
+            for name, route in routes.items()}
+
+
+def schema(request):
+    return JsonResponse({
+        "openapi": "3.0.3",
+        "info": {"title": "MedInvoice", "version": "3.0",
+                 "description": "Synthetic data only. Log in at /api/login/ first. "
+                                "Writes require X-CSRFToken. PDF limit 5 MiB."},
+        "security": [{"session": []}],
+        "components": {
+            "securitySchemes": {"session": {"type": "apiKey", "in": "cookie", "name": "sessionid"}},
+            "schemas": {"ExtractionResult": result_schema, "Invoice": {"type": "object", "properties": {
+                **editable, "status": {"type": "string", "enum": Invoice.Status.values},
+                "reviewed": {"type": "boolean"}, "acknowledged": strings, "id": {"type": "integer"}, "uploaded_by": {"type": "integer"},
+                "created_at": {"type": "string", "format": "date-time"},
+                "updated_at": {"type": "string", "format": "date-time"},
+            }}},
+        },
+        "paths": {
+            **workflow_paths(),
+            "/api/invoices/": {
+                "get": operation("List invoices", page, parameters=[
+                    {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1}}]),
+                "post": operation("Upload synthetic PDF", status="201", requestBody=body(
+                    "multipart/form-data", {**metadata, "document": {"type": "string", "format": "binary"}},
+                    ["document", "currency"])),
+            },
+            "/api/invoices/{id}/extraction/": {
+                "parameters": [{"name": "id", "in": "path", "required": True,
+                                "schema": {"type": "integer"}}],
+                "get": operation("Read latest attempt and current duplicate flags", result_ref),
+                "post": extraction_post(),
+            },
+            "/api/invoices/{id}/": {
+                "parameters": [{"name": "id", "in": "path", "required": True,
+                                "schema": {"type": "integer"}}],
+                "get": operation("Inspect invoice"),
+                "patch": operation("Edit metadata", requestBody=body("application/json", editable)),
+            },
+        },
+    })

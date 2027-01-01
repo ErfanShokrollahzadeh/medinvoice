@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.venv/
+.local/
+*.sqlite3*
+__pycache__/
+*.py[cod]
+.DS_Store
+private/
+node_modules/
+.next/
+*.pdf
