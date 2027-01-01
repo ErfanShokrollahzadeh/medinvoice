@@ -1,3 +1,6 @@
+from django.db.models import Count, Q
+from django.http import FileResponse, Http404
+from django.utils.cache import patch_cache_control
 from hashlib import sha256
 
 from django.db import DatabaseError, transaction
@@ -10,16 +13,14 @@ from rest_framework.response import Response
 
 from . import workflow
 from .extraction.service import Busy, Locked, run
-from .models import ExtractionResult, Invoice, record
+from .dashboard import InvoicePagination, reviewer
+from .models import ExtractionResult, Invoice, Patient, Provider, record
 from .serializers import AuditSerializer, InvoiceSerializer, ResultSerializer
 
 
 class IsReviewer(permissions.BasePermission):
     def has_permission(self, request, view):
-        user = request.user
-        return user.is_authenticated and user.is_active and (
-            user.is_superuser or user.groups.filter(name="Staff").exists()
-        )
+        return reviewer(request.user)
 
 
 class InvoiceViewSet(mixins.CreateModelMixin, mixins.ListModelMixin,
@@ -30,6 +31,52 @@ class InvoiceViewSet(mixins.CreateModelMixin, mixins.ListModelMixin,
     permission_classes = [IsReviewer]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     http_method_names = ["get", "post", "patch", "head", "options"]
+
+    pagination_class = InvoicePagination
+
+    def finalize_response(self, *args, **kwargs):
+        response = super().finalize_response(*args, **kwargs)
+        patch_cache_control(response, private=True, no_store=True)
+        return response
+
+    def get_queryset(self):
+        rows = super().get_queryset().select_related("provider", "patient")
+        if self.action != "list":
+            return rows
+        params = self.request.query_params
+        status = params.get("status")
+        if status:
+            if status not in Invoice.Status.values:
+                raise ValidationError({"status": "Unknown invoice status."})
+            rows = rows.filter(status=status)
+        query = params.get("search", "").strip()
+        if query:
+            rows = rows.filter(Q(number__icontains=query) | Q(provider__name__icontains=query)
+                               | Q(patient__reference__icontains=query))
+        return rows
+
+    @action(detail=False)
+    def summary(self, request):
+        return Response(self.get_queryset().aggregate(**{
+            state: Count("id", filter=Q(status=state)) for state in Invoice.Status.values
+        }))
+
+    @action(detail=False)
+    def references(self, request):
+        return Response({"patients": list(Patient.objects.order_by("reference").values("id", "reference")),
+                         "providers": list(Provider.objects.order_by("name").values("id", "name"))})
+
+    @action(detail=True)
+    def preview(self, request, pk=None):
+        invoice = self.get_object()
+        try:
+            stream = invoice.document.open("rb")
+        except OSError:
+            raise Http404("Document unavailable.") from None
+        response = FileResponse(stream, content_type="application/pdf", filename="invoice.pdf")
+        response["X-Frame-Options"] = "SAMEORIGIN"
+        response["Content-Security-Policy"] = "frame-ancestors 'self'"
+        return response
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
@@ -91,7 +138,7 @@ class InvoiceViewSet(mixins.CreateModelMixin, mixins.ListModelMixin,
 
     @action(detail=True, methods=["get"])
     def audit(self, request, pk=None):
-        return Response(AuditSerializer(self.get_object().history.all(), many=True).data)
+        return Response(AuditSerializer(self.get_object().history.select_related("actor"), many=True).data)
 
     @action(detail=True, methods=["get", "post"])
     @transaction.atomic

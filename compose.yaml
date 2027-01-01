@@ -27,6 +27,19 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     command: sh -c "python manage.py migrate && python manage.py runserver --insecure 0.0.0.0:8000"
+  frontend:
+    build:
+      context: ./frontend
+      target: local
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/session/').then(async r=>{if(!r.ok || !(await r.json()).hasOwnProperty('user'))process.exit(1)})"]
+      interval: 4s
+      timeout: 8s
+      retries: 25
 volumes:
   database:
   documents:

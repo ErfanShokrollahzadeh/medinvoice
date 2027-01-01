@@ -1,0 +1,32 @@
+{
+  "name": "medinvoice-ui",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build --webpack",
+    "start": "next start",
+    "lint": "eslint -c eslint.config.mjs app components lib tests",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc --project tsconfig.test.json && node --test .test-build/tests/*.test.js",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "next": "16.3.3",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "lucide-react": "0.562.0"
+  },
+  "devDependencies": {
+    "tailwindcss": "3.4.19",
+    "postcss": "8.5.28",
+    "typescript": "5.9.3",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.5",
+    "@types/node": "20.19.43",
+    "eslint": "9.39.5",
+    "@typescript-eslint/parser": "8.70.0",
+    "eslint-plugin-react-hooks": "5.2.0",
+    "prettier": "3.8.1",
+    "playwright": "1.62.1"
+  }
+}

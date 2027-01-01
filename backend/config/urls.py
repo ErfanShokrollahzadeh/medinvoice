@@ -1,3 +1,4 @@
+from invoices.dashboard import session
 from django.contrib import admin
 from django.contrib.auth.views import LoginView, LogoutView
 from django.urls import include, path
@@ -11,6 +12,7 @@ router.register("invoices", InvoiceViewSet)
 
 urlpatterns = [
     path("admin/", admin.site.urls),
+    path("api/session/", session),
     path("api/login/", LoginView.as_view(template_name="login.html", next_page="/api/docs/")),
     path("api/logout/", LogoutView.as_view(next_page="/api/login/")),
     path("api/docs/", docs),

@@ -1,6 +1,63 @@
-# MedInvoice · Phase 3
+# MedInvoice · Phase 4
 
 Local portfolio demo for synthetic invoice PDFs only. Never enter real patient details or credentials. No medical billing or privacy compliance claims. No financial transactions or insurer connections.
+
+## Open the dashboard
+
+From the repository root with Docker Desktop running and your existing Phase 3 .env, run:
+
+```sh
+docker compose up -d --build --wait
+```
+
+Open [MedInvoice](http://127.0.0.1:3000). Use the existing demo_staff password or your Django superuser. For a new checkout, follow the environment and account setup in **Start with Docker Compose** below. To provision missing accounts only, use:
+
+```sh
+docker compose exec backend python manage.py seed_demo
+docker compose exec backend python manage.py createsuperuser
+```
+
+Use `docker compose exec backend python manage.py changepassword demo_staff` if you need a new local password. The demo ships without passwords. Stop the application with `docker compose down` to retain your named volumes.
+
+### Try a review
+
+1. In [Django admin](http://127.0.0.1:8000/admin/) ensure patient SYN-001 and provider Beispiel Klinik exist. Use a separate browser profile if testing two roles simultaneously. Cookies on the same host are shared between ports.
+2. Sign in as Staff. Overview shows whole-workspace counts. Select a status card or Invoices to filter and search across all pages. Search matches invoice number, patient reference or provider.
+3. Use Upload PDF to drop german.pdf from the synthetic fixture generator below. Choose EUR. In the draft, choose Extract PDF. Expand candidate rows for page excerpts and use **Use** to copy suggestions into the editable form. Check provider and patient links. Exact reference matches select existing records. No records are created from OCR.
+4. Compare the original on the left with the values on the right. Use Open PDF if your browser cannot embed PDF files. On narrow screens the document appears above the form. Save draft for partial edits or Confirm review when complete. Use decimal strings such as 1234.56. Acknowledge alerts with an explanation, then Submit for review.
+5. Sign in as Admin. Open Under Review and select the invoice. Confirm approval or reject with a reason. Rejected invoices can be reopened. Approved data is read-only. The audit timeline shows the most recent action first.
+
+### Frontend architecture
+
+- frontend/app contains the Next.js App Router layout, session-aware shell and responsive styles. Hash links such as /#invoices/under_review and /#invoice/1 keep navigation in the client. The interface uses Tailwind utilities, shared styles and Lucide icons.
+- frontend/components contains the queue, upload form, review workspace and shared states. Local input survives failed actions including 409 responses. Reloading or signing out discards unsaved edits. File upload and extraction show indeterminate progress.
+- frontend/lib/api.ts centralizes strict types, request errors, credentials and decimal string formatting. Item sums use integer cents with BigInt. Django revalidates amounts and permissions.
+- Next forwards /api/ to Django, preserving trailing slashes. API_ORIGIN is a server build setting, defaulting to http://127.0.0.1:8000 outside Compose. GET /api/session/ issues a CSRF cookie. POST signs in and DELETE signs out. Every write reads the current CSRF cookie for X-CSRFToken. The session cookie stays HttpOnly. A 403 triggers a session check. No token or password is persisted by the UI.
+- GET /api/invoices/summary/ aggregates all four states. GET /api/invoices/references/ supplies selectable synthetic records. List parameters are search, status, page and page_size (default 25, maximum 50). GET /api/invoices/{id}/preview/ streams a private, same-origin PDF only to reviewers. See [OpenAPI](http://127.0.0.1:8000/api/schema/) for the complete contract.
+
+### Phase 4 verification
+
+Run `sh verify-phase4.sh` with Docker Compose supporting !reset (2.24.4 or newer recommended), Python 3 and network access for the first image build. It runs the existing strict backend verifier, builds the dashboard, checks lint, TypeScript and frontend tests, and runs Playwright against a separate Compose project with fresh PostgreSQL volumes and no published test ports. It creates phase4_staff and phase4_admin with an ephemeral random password only in that project. Browser tests exercise actual session login, PDF upload, pypdf extraction, Staff restrictions, approval, history, session expiry and invalid files. The script removes only the temporary verification project and its volumes. The regular dashboard stays at http://127.0.0.1:3000.
+
+After successful tests, find the browser captures in .local/screenshots/overview.png and .local/screenshots/review.png. They contain synthetic test records. To run the frontend independently with Node 24 and the Django backend already on port 8000:
+
+```sh
+cd frontend
+npm install
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npm run dev
+```
+
+### Frontend and full-stack interview practice
+
+- Why refresh the CSRF header after Django signs in a user?
+- How can paginated data produce misleading status counts?
+- Why should a disabled approval button also have a server-side permission check?
+- How does the review form retain edits after a 409 conflict?
+- What is the advantage of integer cents for item sums?
 
 ## Phase 3 upgrade and verification
 
@@ -10,7 +67,7 @@ Keep your existing .env and Docker volumes. With Docker Desktop running, execute
 sh verify-phase2.sh
 ```
 
-The existing script now verifies all phases. It builds the backend, migrates PostgreSQL, indexes originals, checks OCR languages, runs the full suite and exercises PDF extraction and approval through the in-process REST client. The strict test runner uses Django's actual result and fails for errors, failures, skipped tests or zero tests. No fixed test count. The demo uses temporary synthetic users and files, rolls back database writes and leaves no demo invoice in the queue. For a standalone repeat after rebuilding, run:
+This script verifies the backend through Phase 3. It builds the backend, migrates PostgreSQL, indexes originals, checks OCR languages, runs the full suite and exercises PDF extraction and approval through the in-process REST client. The strict test runner uses Django's actual result and fails for errors, failures, skipped tests or zero tests. No fixed test count. The demo uses temporary synthetic users and files, rolls back database writes and leaves no demo invoice in the queue. For a standalone repeat after rebuilding, run:
 
 ```sh
 docker compose exec -T backend python manage.py shell < backend/verify_workflow.py

@@ -11,3 +11,8 @@ private/
 node_modules/
 .next/
 *.pdf
+*.tsbuildinfo
+.test-build/
+playwright-report/
+test-results/
+next-env.d.ts

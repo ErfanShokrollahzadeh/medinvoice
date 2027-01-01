@@ -92,7 +92,7 @@ review_result = {"type": "object", "properties": {"invoice": record, "warnings":
 reason = {"type": "string", "maxLength": 300, "example": "Checked synthetic original"}
 audit_event = {"type": "object", "properties": {
     **{key: {"type": "integer"} for key in ("id", "actor", "invoice")},
-    **{key: {"type": "string"} for key in ("action", "previous_state", "new_state", "reason")},
+    **{key: {"type": "string"} for key in ("actor_name", "action", "previous_state", "new_state", "reason")},
     "timestamp": {"type": "string", "format": "date-time"},
     "changed_fields": strings, "acknowledged": strings,
 }}
@@ -125,17 +125,44 @@ def workflow_paths():
             for name, route in routes.items()}
 
 
+def dashboard_paths():
+    session = {"type": "object", "properties": {"user": {"type": "object", "nullable": True,
+               "properties": {"username": {"type": "string"}, "role": {"enum": ["Admin", "Staff"], "type": "string"}}}}}
+    refs = {"type": "object", "properties": {
+        name: {"type": "array", "items": {"type": "object", "properties": {
+            "id": {"type": "integer"}, field: {"type": "string"}}}}
+        for name, field in [("patients", "reference"), ("providers", "name")]}}
+    preview = operation("Read original private PDF")
+    preview["responses"]["200"] = {"description": "Inline PDF", "content": {
+        "application/pdf": {"schema": {"type": "string", "format": "binary"}}}}
+    return {
+        "/api/session/": {
+            "get": operation("Get current user and CSRF cookie", session, security=[]),
+            "post": operation("Sign in with CSRF header", session, security=[], requestBody=body(
+                "application/json", {"username": {"type": "string"}, "password": {
+                    "type": "string", "format": "password", "writeOnly": True}}, ["username", "password"])),
+            "delete": operation("End current session with CSRF header", session)},
+        "/api/invoices/summary/": {"get": operation("Counts across all invoices", {
+            "type": "object", "properties": {key: {"type": "integer"} for key in Invoice.Status.values}})},
+        "/api/invoices/references/": {"get": operation("Patient references and provider names", refs)},
+        "/api/invoices/{id}/preview/": {"parameters": [
+            {"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+            "get": preview},
+    }
+
+
 def schema(request):
     return JsonResponse({
         "openapi": "3.0.3",
-        "info": {"title": "MedInvoice", "version": "3.0",
+        "info": {"title": "MedInvoice", "version": "4.0",
                  "description": "Synthetic data only. Log in at /api/login/ first. "
                                 "Writes require X-CSRFToken. PDF limit 5 MiB."},
         "security": [{"session": []}],
         "components": {
             "securitySchemes": {"session": {"type": "apiKey", "in": "cookie", "name": "sessionid"}},
             "schemas": {"ExtractionResult": result_schema, "Invoice": {"type": "object", "properties": {
-                **editable, "status": {"type": "string", "enum": Invoice.Status.values},
+                **editable, "provider_name": {"type": "string", "nullable": True},
+                "patient_reference": {"type": "string", "nullable": True}, "status": {"type": "string", "enum": Invoice.Status.values},
                 "reviewed": {"type": "boolean"}, "acknowledged": strings, "id": {"type": "integer"}, "uploaded_by": {"type": "integer"},
                 "created_at": {"type": "string", "format": "date-time"},
                 "updated_at": {"type": "string", "format": "date-time"},
@@ -143,8 +170,12 @@ def schema(request):
         },
         "paths": {
             **workflow_paths(),
+            **dashboard_paths(),
             "/api/invoices/": {
                 "get": operation("List invoices", page, parameters=[
+                    {"name": "search", "in": "query", "schema": {"type": "string"}},
+                    {"name": "status", "in": "query", "schema": {"type": "string", "enum": Invoice.Status.values}},
+                    {"name": "page_size", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 50}},
                     {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1}}]),
                 "post": operation("Upload synthetic PDF", status="201", requestBody=body(
                     "multipart/form-data", {**metadata, "document": {"type": "string", "format": "binary"}},

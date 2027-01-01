@@ -17,22 +17,26 @@ class ItemSerializer(serializers.ModelSerializer):
 
 
 class AuditSerializer(serializers.ModelSerializer):
+    actor_name = serializers.CharField(source="actor.username", read_only=True)
+
     class Meta:
         model = AuditLog
-        fields = ("id", "invoice", "actor", "action", "timestamp", "changed_fields",
+        fields = ("id", "invoice", "actor", "actor_name", "action", "timestamp", "changed_fields",
                   "previous_state", "new_state", "reason", "acknowledged")
         read_only_fields = fields
 
 
 class InvoiceSerializer(serializers.ModelSerializer):
+    provider_name = serializers.CharField(source="provider.name", read_only=True, default=None)
+    patient_reference = serializers.CharField(source="patient.reference", read_only=True, default=None)
     items = ItemSerializer(many=True, required=False, max_length=200)
     document = serializers.FileField(write_only=True)
 
     class Meta:
         model = Invoice
-        fields = ("id", "document", "uploaded_by", "patient", "provider", "number",
+        fields = ("id", "provider_name", "patient_reference", "document", "uploaded_by", "patient", "provider", "number",
                   "issue_date", "total", "currency", "status", "items", "reviewed", "acknowledged", "created_at", "updated_at")
-        read_only_fields = ("id", "status", "reviewed", "acknowledged", "uploaded_by", "created_at", "updated_at")
+        read_only_fields = ("id", "provider_name", "patient_reference", "status", "reviewed", "acknowledged", "uploaded_by", "created_at", "updated_at")
 
     def update(self, instance, validated_data):
         # A concurrent review must not write back a stale document hash.
