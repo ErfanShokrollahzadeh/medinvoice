@@ -146,7 +146,9 @@ pip-audit -r backend/requirements.lock --no-deps --disable-pip
 (cd frontend && npm audit)
 ```
 
-The current Next.js 16.3.3 pin predates security patches in 16.3.8. Use the Compose build for local demonstrations. Avoid `next dev` until the lockfile is updated and retested. Review the complete audit results before hosting.
+The frontend lockfile resolves Next.js 16.5.3. The backend pins Django 6.0.11, Django REST framework 3.18.3, pypdf 7.4.2, Pillow 13.0.0 and sqlparse 0.6.1. Run both audits and the full verification suite after dependency changes. The results above predate this dependency refresh.
+
+[Pillow advisory GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) affects 13.0.0. MedInvoice uses Pillow to draw synthetic test fixtures and does not use ImageMath. Keep the advisory visible in audit results and update when a patched release is available.
 
 ## Security and limitations
 
